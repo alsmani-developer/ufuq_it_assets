@@ -107,22 +107,105 @@ function report_line(array $row): array
     ];
 }
 
-if ($export === 'csv') {
-    $filename = 'UFUQ-IT-Assets-' . date('Ymd-His') . '.csv';
-    header('Content-Type: text/csv; charset=utf-8');
-    header('Content-Disposition: attachment; filename="' . $filename . '"');
-    $out = fopen('php://output', 'w');
-    fwrite($out, "\xEF\xBB\xBF");
-    fputcsv($out, [t('csv_title')]);
-    fputcsv($out, [t('csv_title_ar')]);
-    fputcsv($out, [t('generated'), date('Y-m-d H:i')]);
-    fputcsv($out, [t('filters'), $filterLabel]);
-    fputcsv($out, []);
-    fputcsv($out, $headers);
+/**
+ * Readable export layout: a summary, then one block per location.
+ */
+function csv_report_lines(array $rows, string $filterLabel): array
+{
+    $categories = asset_categories();
+
+    $places = [];
     foreach ($rows as $row) {
-        fputcsv($out, report_line($row));
+        $id = $row['location_id'];
+        if (!isset($places[$id])) {
+            $places[$id] = ['info' => $row, 'updated' => '', 'total' => 0, 'items' => []];
+        }
+        $places[$id]['updated'] = max($places[$id]['updated'], (string) $row['updated_at']);
+        $places[$id]['total'] += (int) $row['quantity'];
+        $places[$id]['items'][$row['category']][] = $row;
     }
-    fclose($out);
+
+    // Optional columns appear only when at least one row has a value.
+    $optional = [];
+    foreach (['ports', 'gateway_ip', 'gateway_user', 'gateway_password', 'appendix'] as $field) {
+        foreach ($rows as $row) {
+            if ((string) ($row[$field] ?? '') !== '') {
+                $optional[] = $field;
+                break;
+            }
+        }
+    }
+
+    $lines = [
+        [t('csv_title')],
+        [t('csv_title_ar')],
+        // One cell each, so Excel does not show a narrow date column as ####.
+        [t('generated') . ': ' . date('Y-m-d H:i')],
+        [t('filters') . ': ' . $filterLabel],
+        [],
+    ];
+
+    if (count($places) > 1) {
+        $lines[] = [t('code'), t('location'), t('total_items')];
+        foreach ($places as $place) {
+            $lines[] = [$place['info']['code'], location_display_name($place['info']), $place['total']];
+        }
+        $lines[] = ['', t('total_items'), array_sum(array_column($places, 'total'))];
+        $lines[] = [];
+    }
+
+    foreach ($places as $place) {
+        $info = $place['info'];
+        $lines[] = [
+            $info['code'] . ' — ' . location_display_name($info),
+            implode(' · ', array_filter([t('type_' . $info['location_type']), $info['city']])),
+            t('updated') . ': ' . substr($place['updated'], 0, 10),
+        ];
+
+        $head = [t('category'), t('type_model'), t('quantity'), t('notes')];
+        foreach ($optional as $field) {
+            $head[] = t($field);
+        }
+        $lines[] = $head;
+
+        // Follow the same category order as the inventory screen.
+        $order = array_unique(array_merge(array_keys($categories), array_keys($place['items'])));
+        foreach ($order as $category) {
+            foreach ($place['items'][$category] ?? [] as $i => $row) {
+                $label = isset($categories[$category]) ? t($categories[$category]['label']) : $category;
+                $line = [$i === 0 ? $label : '', $row['type_model'], $row['quantity'], $row['notes'] ?? ''];
+                foreach ($optional as $field) {
+                    $line[] = $field === 'appendix'
+                        ? format_appendix(parse_appendix($row['appendix'] ?? ''))
+                        : ($row[$field] ?? '');
+                }
+                $lines[] = $line;
+            }
+        }
+
+        $lines[] = [t('total_items'), '', $place['total']];
+        $lines[] = [];
+    }
+
+    return $lines;
+}
+
+if ($export === 'csv') {
+    // Excel splits UTF-16LE tab-separated files into columns on any regional
+    // setting, and keeps Arabic text readable.
+    $buffer = fopen('php://temp', 'w+');
+    foreach (csv_report_lines($rows, $filterLabel) as $line) {
+        fputcsv($buffer, $line, "\t", '"', '');
+    }
+    rewind($buffer);
+    $csv = "\xFF\xFE" . mb_convert_encoding(stream_get_contents($buffer), 'UTF-16LE', 'UTF-8');
+    fclose($buffer);
+
+    $filename = 'UFUQ-IT-Assets-' . date('Ymd-His') . '.csv';
+    header('Content-Type: text/csv; charset=utf-16le');
+    header('Content-Disposition: attachment; filename="' . $filename . '"');
+    header('Content-Length: ' . strlen($csv));
+    echo $csv;
     exit;
 }
 
