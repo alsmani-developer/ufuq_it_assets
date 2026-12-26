@@ -143,8 +143,9 @@ return [
     'cat_other' => 'Other IT assets',
 
     'reports_title' => 'Reports',
-    'reports_hint' => 'Filter then download CSV or print a branded sheet.',
-    'download_csv' => 'Download CSV',
+    'reports_hint' => 'Filter then download Excel or print a branded sheet.',
+    'download_excel' => 'Download Excel',
+    'total' => 'Total',
     'print_report' => 'Print / PDF',
     'preview' => 'Preview',
     'no_data' => 'No asset rows match these filters.',

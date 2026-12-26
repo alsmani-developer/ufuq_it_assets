@@ -108,11 +108,21 @@ function report_line(array $row): array
 }
 
 /**
- * Readable export layout: a summary, then one block per location.
+ * Excel report layout: a summary, then one block per location.
+ *
+ * @return array{0: array, 1: array, 2: array} rows, column widths, merged ranges
  */
-function csv_report_lines(array $rows, string $filterLabel): array
+function report_sheet(array $rows, string $filterLabel): array
 {
     $categories = asset_categories();
+    $cells = function (array $values, int $style, int $numberStyle = XLSX_PLAIN): array {
+        $line = [];
+        foreach ($values as $i => $value) {
+            // The third column holds quantities and is centered.
+            $line[] = [$value, $i === 2 && $numberStyle !== XLSX_PLAIN ? $numberStyle : $style];
+        }
+        return $line;
+    };
 
     $places = [];
     foreach ($rows as $row) {
@@ -122,7 +132,7 @@ function csv_report_lines(array $rows, string $filterLabel): array
         }
         $places[$id]['updated'] = max($places[$id]['updated'], (string) $row['updated_at']);
         $places[$id]['total'] += (int) $row['quantity'];
-        $places[$id]['items'][$row['category']][] = $row;
+        $places[$id]['items'][] = $row;
     }
 
     // Optional columns appear only when at least one row has a value.
@@ -136,76 +146,87 @@ function csv_report_lines(array $rows, string $filterLabel): array
         }
     }
 
-    $lines = [
-        [t('csv_title')],
-        [t('csv_title_ar')],
-        // One cell each, so Excel does not show a narrow date column as ####.
-        [t('generated') . ': ' . date('Y-m-d H:i')],
-        [t('filters') . ': ' . $filterLabel],
-        [],
-    ];
-
-    if (count($places) > 1) {
-        $lines[] = [t('code'), t('location'), t('total_items')];
-        foreach ($places as $place) {
-            $lines[] = [$place['info']['code'], location_display_name($place['info']), $place['total']];
-        }
-        $lines[] = ['', t('total_items'), array_sum(array_column($places, 'total'))];
-        $lines[] = [];
+    $head = [t('category'), t('type_model'), t('quantity'), t('notes')];
+    foreach ($optional as $field) {
+        $head[] = t($field);
     }
+    $widths = array_merge([26.7, 34.7, 11.7, 24.7], array_fill(0, count($optional), 18.7));
+    $lastColumn = chr(64 + count($head));
+    $merges = [];
+
+    $sheet = [
+        [[t('csv_title'), XLSX_TITLE]],
+        [[t('csv_title_ar'), XLSX_PLAIN]],
+        [[t('generated') . ': ' . date('Y-m-d H:i'), XLSX_PLAIN]],
+    ];
+    if ($filterLabel !== '') {
+        $sheet[] = [[t('filters') . ': ' . $filterLabel, XLSX_PLAIN]];
+    }
+    $sheet[] = [];
+
+    $sheet[] = $cells([t('code'), t('location'), t('quantity')], XLSX_HEAD, XLSX_HEAD_NUM);
+    foreach ($places as $place) {
+        $sheet[] = $cells(
+            [(string) $place['info']['code'], location_display_name($place['info']), $place['total']],
+            XLSX_CELL,
+            XLSX_CELL_NUM
+        );
+    }
+    $sheet[] = $cells(['', t('total'), array_sum(array_column($places, 'total'))], XLSX_TOTAL, XLSX_TOTAL_NUM);
+    $sheet[] = [];
 
     foreach ($places as $place) {
         $info = $place['info'];
-        $lines[] = [
-            $info['code'] . ' — ' . location_display_name($info),
-            implode(' · ', array_filter([t('type_' . $info['location_type']), $info['city']])),
-            t('updated') . ': ' . substr($place['updated'], 0, 10),
-        ];
+        $type = implode(' - ', array_filter([t('type_' . $info['location_type']), $info['city']]));
+        $title = $info['code'] . ' — ' . location_display_name($info)
+            . '   |   ' . $type
+            . '   |   ' . t('updated') . ': ' . substr($place['updated'], 0, 10);
 
-        $head = [t('category'), t('type_model'), t('quantity'), t('notes')];
-        foreach ($optional as $field) {
-            $head[] = t($field);
-        }
-        $lines[] = $head;
+        $sheet[] = $cells(array_pad([$title], count($head), ''), XLSX_BAND);
+        $merges[] = 'A' . count($sheet) . ':' . $lastColumn . count($sheet);
+        $sheet[] = $cells($head, XLSX_HEAD, XLSX_HEAD_NUM);
 
-        // Follow the same category order as the inventory screen.
-        $order = array_unique(array_merge(array_keys($categories), array_keys($place['items'])));
-        foreach ($order as $category) {
-            foreach ($place['items'][$category] ?? [] as $i => $row) {
-                $label = isset($categories[$category]) ? t($categories[$category]['label']) : $category;
-                $line = [$i === 0 ? $label : '', $row['type_model'], $row['quantity'], $row['notes'] ?? ''];
-                foreach ($optional as $field) {
-                    $line[] = $field === 'appendix'
-                        ? format_appendix(parse_appendix($row['appendix'] ?? ''))
-                        : ($row[$field] ?? '');
-                }
-                $lines[] = $line;
+        $previous = null;
+        foreach ($place['items'] as $row) {
+            $category = $row['category'];
+            $label = isset($categories[$category]) ? t($categories[$category]['label']) : $category;
+            $values = [
+                $category === $previous ? '' : $label,
+                (string) $row['type_model'],
+                (int) $row['quantity'],
+                (string) ($row['notes'] ?? ''),
+            ];
+            foreach ($optional as $field) {
+                $values[] = $field === 'appendix'
+                    ? format_appendix(parse_appendix($row['appendix'] ?? ''))
+                    : (string) ($row[$field] ?? '');
             }
+            $sheet[] = $cells($values, XLSX_CELL, XLSX_CELL_NUM);
+            $previous = $category;
         }
 
-        $lines[] = [t('total_items'), '', $place['total']];
-        $lines[] = [];
+        $sheet[] = $cells(
+            array_pad([t('total'), '', $place['total']], count($head), ''),
+            XLSX_TOTAL,
+            XLSX_TOTAL_NUM
+        );
+        $sheet[] = [];
     }
 
-    return $lines;
+    return [$sheet, $widths, $merges];
 }
 
-if ($export === 'csv') {
-    // Excel splits UTF-16LE tab-separated files into columns on any regional
-    // setting, and keeps Arabic text readable.
-    $buffer = fopen('php://temp', 'w+');
-    foreach (csv_report_lines($rows, $filterLabel) as $line) {
-        fputcsv($buffer, $line, "\t", '"', '');
-    }
-    rewind($buffer);
-    $csv = "\xFF\xFE" . mb_convert_encoding(stream_get_contents($buffer), 'UTF-16LE', 'UTF-8');
-    fclose($buffer);
+if ($export === 'xlsx') {
+    require __DIR__ . '/includes/xlsx.php';
+    $isFiltered = array_filter($queryBase) !== [];
+    [$sheet, $widths, $merges] = report_sheet($rows, $isFiltered ? $filterLabel : '');
+    $file = xlsx_build($sheet, $widths, $merges, is_rtl());
 
-    $filename = 'UFUQ-IT-Assets-' . date('Ymd-His') . '.csv';
-    header('Content-Type: text/csv; charset=utf-16le');
+    $filename = 'UFUQ-IT-Assets-' . date('Ymd-His') . '.xlsx';
+    header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     header('Content-Disposition: attachment; filename="' . $filename . '"');
-    header('Content-Length: ' . strlen($csv));
-    echo $csv;
+    header('Content-Length: ' . strlen($file));
+    echo $file;
     exit;
 }
 
@@ -278,7 +299,7 @@ if ($printMode):
     </div>
     <button class="btn" type="submit"><?= e(t('apply')) ?></button>
     <a class="btn btn-line" href="reports.php"><?= e(t('reset')) ?></a>
-    <a class="btn" href="reports.php?<?= e(http_build_query($queryBase + ['export' => 'csv'])) ?>"><?= e(t('download_csv')) ?></a>
+    <a class="btn" href="reports.php?<?= e(http_build_query($queryBase + ['export' => 'xlsx'])) ?>"><?= e(t('download_excel')) ?></a>
     <a class="btn btn-line" href="reports.php?<?= e(http_build_query($queryBase + ['print' => '1'])) ?>"><?= e(t('print_report')) ?></a>
 </form>
 <?php endif; ?>

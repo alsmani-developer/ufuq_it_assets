@@ -143,8 +143,9 @@ return [
     'cat_other' => 'أصول تقنية أخرى',
 
     'reports_title' => 'التقارير',
-    'reports_hint' => 'صفِّ النتائج ثم نزّل CSV أو اطبع ورقة بشعار أفق.',
-    'download_csv' => 'تنزيل CSV',
+    'reports_hint' => 'صفِّ النتائج ثم نزّل ملف Excel أو اطبع ورقة بشعار أفق.',
+    'download_excel' => 'تنزيل Excel',
+    'total' => 'الإجمالي',
     'print_report' => 'طباعة / PDF',
     'preview' => 'معاينة',
     'no_data' => 'لا توجد بنود مطابقة لهذه التصفية.',
